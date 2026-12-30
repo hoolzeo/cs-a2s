@@ -8,6 +8,7 @@ import {
   buildPlayersRequest,
   buildRulesRequest,
   isWholeReply,
+  isLikelyReunionTruncated,
   parseChallenge,
   parseInfo,
   parsePlayers,
@@ -66,12 +67,21 @@ export async function queryServer(
   let players_complete = false;
   if (opts.players !== false) {
     let res: { players: A2sPlayer[]; is_complete: boolean } | null = null;
+    let emptyFallback: { players: A2sPlayer[]; is_complete: boolean } | null = null;
     for (let i = 0; i < attempts && !res; i++) {
       if (i > 0 && info.players === 0) break;
-      res = await askList(session, split, buildPlayersRequest, parsePlayers, listTimeout);
+      const got = await askList(session, split, buildPlayersRequest, parsePlayers, listTimeout);
+      if (!got) continue;
+      // ReUnion `query_bugfix` вставляет пустой `0x44` между двумя `INFO` при паузе сервера: при `info.players > 0` пробуем переспросить
+      if (got.players.length === 0 && info.players > 0 && i + 1 < attempts) {
+        emptyFallback ??= got;
+        continue;
+      }
+      res = got;
     }
-    players = res ? res.players : null;
-    players_complete = Boolean(res?.is_complete);
+    const finalPlayers = res ?? emptyFallback;
+    players = finalPlayers ? finalPlayers.players : null;
+    players_complete = Boolean(finalPlayers?.is_complete);
   }
   const listed_at = Date.now();
 
@@ -105,7 +115,11 @@ function parseRulesWithStatus(datagram: Uint8Array): { rules: A2sRule[]; is_comp
   if (!parsed) return null;
   const view = new DataView(datagram.buffer, datagram.byteOffset, datagram.byteLength);
   const declared = view.getUint16(5, true);
-  return { rules: parsed, is_complete: parsed.length >= declared };
+  const last = parsed.at(-1)?.name ?? "";
+  return {
+    rules: parsed,
+    is_complete: parsed.length >= declared && !isLikelyReunionTruncated(datagram.length, last),
+  };
 }
 
 export async function queryInfo(

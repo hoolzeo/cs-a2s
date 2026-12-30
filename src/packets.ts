@@ -157,21 +157,38 @@ export function parseRules(datagram: Uint8Array): A2sRule[] | null {
   return rules;
 }
 
-export function parseRuleNames(datagram: Uint8Array): Set<string> | null {
+export function parseRuleNamesWithStatus(
+  datagram: Uint8Array,
+): { names: Set<string>; is_complete: boolean } | null {
   if (datagram.length < 7 || !isWholeReply(datagram) || datagram[4] !== RULES_REPLY) return null;
 
   const cursor = new Cursor(datagram, 5);
   const declared = cursor.u16() ?? 0;
   const names = new Set<string>();
+  let last = "";
 
   for (let read = 0; read < declared; read++) {
     const name = cursor.bytes();
     const value = cursor.bytes();
-    if (name === null || value === null) return null;
-    names.add(Buffer.from(name).toString("latin1"));
+    if (name === null || value === null) {
+      return names.size ? { names, is_complete: false } : null;
+    }
+    last = Buffer.from(name).toString("latin1");
+    names.add(last);
   }
 
-  return names.size ? names : null;
+  if (!names.size) return null;
+  // ReUnion обрезает RULES на буфере 2800 байт (+заголовок) по алфавиту, первыми пропадают `sv_*`
+  return { names, is_complete: !isLikelyReunionTruncated(datagram.length, last) };
+}
+
+export function parseRuleNames(datagram: Uint8Array): Set<string> | null {
+  const res = parseRuleNamesWithStatus(datagram);
+  return res && res.is_complete ? res.names : null;
+}
+
+export function isLikelyReunionTruncated(byteLength: number, lastName: string): boolean {
+  return byteLength >= 2500 && byteLength <= 2810 && lastName.toLowerCase() < "sv_z";
 }
 
 export class SplitBuffer {
@@ -500,14 +517,16 @@ function isTruncatedUtf8Tail(tail: Uint8Array): boolean {
   return true;
 }
 
+const CP1251_HIGH =
+  "ЂЃ‚ѓ„…†‡€‰Љ‹ЊЌЋЏђ‘’“”•–—\u0098™љ›њќћџ" +
+  "\u00a0ЎўЈ¤Ґ¦§Ё©Є«¬\u00ad®Ї°±Ііґµ¶·ё№є»јЅѕї" +
+  "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ" +
+  "абвгдежзийклмнопрстуфхцчшщъыьэюя";
+
 function fromCp1251(bytes: Uint8Array): string {
   let name = "";
   for (const byte of bytes) {
-    if (byte < 0x80) name += String.fromCharCode(byte);
-    else if (byte === 0xa8) name += "Ё";
-    else if (byte === 0xb8) name += "ё";
-    else if (byte >= 0xc0) name += String.fromCharCode(0x0410 + (byte - 0xc0));
-    else name += "?";
+    name += byte < 0x80 ? String.fromCharCode(byte) : CP1251_HIGH[byte - 0x80]!;
   }
   return name;
 }

@@ -8,7 +8,7 @@ import {
   isWholeReply,
   MAX_SLOTS,
   parseChallenge,
-  parseRuleNames,
+  parseRuleNamesWithStatus,
   SplitBuffer,
   type A2sInfo,
   type A2sPlayer,
@@ -52,13 +52,22 @@ export async function detectFakeSigns(session: A2sSession, reply: A2sReply): Pro
   let isClockDrawn: boolean | null = clock === "drawn";
   if (clock === "doubtful") {
     if (reply.rules) {
-      isClockDrawn =
-        reply.rules_complete && reply.rules.length > 0
-          ? REAL_CVARS.every((cvar) => !reply.rules!.some((rule) => rule.name === cvar))
+      const hasReal = reply.rules.some((rule) => REAL_CVARS.includes(rule.name));
+      isClockDrawn = hasReal
+        ? false
+        : reply.rules_complete && reply.rules.length > 0
+          ? true
           : null;
     } else {
-      const names = await askRuleNames(session, info.engine);
-      isClockDrawn = names ? REAL_CVARS.every((cvar) => !names.has(cvar)) : null;
+      const got = await askRuleNames(session, info.engine);
+      if (!got) {
+        isClockDrawn = null;
+      } else if (REAL_CVARS.some((cvar) => got.names.has(cvar))) {
+        // Даже если ответ обрезан, наличие хотя бы одного настоящего cvar доказывает честный сервер
+        isClockDrawn = false;
+      } else {
+        isClockDrawn = got.is_complete ? true : null;
+      }
     }
   }
 
@@ -71,7 +80,10 @@ export async function detectFakeSigns(session: A2sSession, reply: A2sReply): Pro
   return { fake_signs, has_all_signs: players_complete && isClockDrawn !== null };
 }
 
-async function askRuleNames(session: A2sSession, engine: Engine): Promise<Set<string> | null> {
+async function askRuleNames(
+  session: A2sSession,
+  engine: Engine,
+): Promise<{ names: Set<string>; is_complete: boolean } | null> {
   if (!(await session.send(buildRulesRequest()))) return null;
   const split = new SplitBuffer(engine);
   let deadline = Date.now() + RULES_TIMEOUT_MS;
@@ -93,7 +105,7 @@ async function askRuleNames(session: A2sSession, engine: Engine): Promise<Set<st
       continue;
     }
 
-    if (reply[4] === 0x45) return parseRuleNames(reply);
+    if (reply[4] === 0x45) return parseRuleNamesWithStatus(reply);
   }
 }
 

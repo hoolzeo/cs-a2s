@@ -152,6 +152,9 @@ describe("packets", () => {
 
   test("CP1251 и обрезанный хвост UTF-8 декодируются корректно", () => {
     expect(decodeName(Buffer.from([0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2]))).toBe("Привет");
+    expect(decodeName(Buffer.from([0xb2, 0xb3, 0xaf, 0xbf, 0xaa, 0xba, 0xa5, 0xb4, 0xa1, 0xa2, 0xab, 0xb9, 0xbb, 0x97]))).toBe(
+      "ІіЇїЄєҐґЎў«№»—",
+    );
     expect(decodeName(Buffer.from("Server \xd0\xd4", "latin1"))).toBe("Server РФ");
     expect(decodeName(Buffer.from("Server \xd4", "latin1"))).toBe("Server Ф");
     const full = Buffer.from("Игрок", "utf8");
@@ -326,6 +329,85 @@ describe("query & exits & blackout", () => {
       const check = await detectFakeSigns(emptyRulesSession, emptyRulesReply);
       expect(check.fake_signs).not.toContain("drawn_list");
       expect(check.has_all_signs).toBe(false);
+    }
+
+    // ReUnion query_bugfix: пустой 0x44 перед настоящим списком при info.players > 0 -> переспрос
+    const retrySession = fakeSession([
+      modernInfo({ players: 1, bots: 0 }),
+      legacyInfo("1.2.3.4:27015"),
+      playersPacket([]),
+      playersPacket([{ index: 0, nick: "RealPlayer", frags: 3, seconds: 55 }]),
+    ]);
+    const retryReply = await queryServer(retrySession, { players: true, listAttempts: 2 });
+    expect("error" in retryReply).toBe(false);
+    if (!("error" in retryReply)) {
+      expect(retryReply.players?.map((p) => p.nick)).toEqual(["RealPlayer"]);
+      expect(retryReply.players_complete).toBe(true);
+    }
+
+    // ReUnion 2800-байтный обрезанный RULES без sv_* -> rules_complete: false, не drawn_list
+    const bigPairs: Buffer[] = [Buffer.from([0xff, 0xff, 0xff, 0xff, 0x45, 38, 0])];
+    for (let i = 0; i < 38; i++) {
+      bigPairs.push(cstr(`aa_rule_${String(i).padStart(2, "0")}`), cstr("x".repeat(60)));
+    }
+    const bigTruncRules = Buffer.concat(bigPairs);
+    expect(bigTruncRules.length).toBeGreaterThanOrEqual(2500);
+    expect(bigTruncRules.length).toBeLessThanOrEqual(2810);
+    const reunionTruncSession = fakeSession([
+      modernInfo({ players: 6, bots: 0 }),
+      legacyInfo("1.2.3.4:27015"),
+      doubtfulPlayers,
+      bigTruncRules,
+    ]);
+    const reunionTruncReply = await queryServer(reunionTruncSession, { rules: true });
+    expect("error" in reunionTruncReply).toBe(false);
+    if (!("error" in reunionTruncReply)) {
+      expect(reunionTruncReply.rules_complete).toBe(false);
+      const check = await detectFakeSigns(reunionTruncSession, reunionTruncReply);
+      expect(check.fake_signs).not.toContain("drawn_list");
+      expect(check.has_all_signs).toBe(false);
+    }
+
+    // ReUnion-обрезанный RULES через askRuleNames, но с amxmodx_version -> честный сервер, has_all_signs: true
+    const realTruncPairs: Buffer[] = [
+      Buffer.from([0xff, 0xff, 0xff, 0xff, 0x45, 38, 0]),
+      cstr("amxmodx_version"),
+      cstr("1.9.0"),
+    ];
+    for (let i = 0; i < 37; i++) {
+      realTruncPairs.push(cstr(`aa_rule_${String(i).padStart(2, "0")}`), cstr("x".repeat(60)));
+    }
+    const realTruncSession = fakeSession([
+      modernInfo({ players: 6, bots: 0 }),
+      legacyInfo("1.2.3.4:27015"),
+      doubtfulPlayers,
+      Buffer.concat(realTruncPairs),
+    ]);
+    const realTruncReply = await queryServer(realTruncSession, { rules: false });
+    expect("error" in realTruncReply).toBe(false);
+    if (!("error" in realTruncReply)) {
+      const check = await detectFakeSigns(realTruncSession, realTruncReply);
+      expect(check.fake_signs).not.toContain("drawn_list");
+      expect(check.has_all_signs).toBe(true);
+    }
+
+    // Ответ больше 2810 байт не считается обрезкой буфера ReUnion
+    const hugePairs: Buffer[] = [Buffer.from([0xff, 0xff, 0xff, 0xff, 0x45, 50, 0])];
+    for (let i = 0; i < 50; i++) {
+      hugePairs.push(cstr(`aa_rule_${String(i).padStart(2, "0")}`), cstr("x".repeat(60)));
+    }
+    const hugeBuf = Buffer.concat(hugePairs);
+    expect(hugeBuf.length).toBeGreaterThan(2810);
+    const hugeSession = fakeSession([
+      modernInfo({ players: 6, bots: 0 }),
+      legacyInfo("1.2.3.4:27015"),
+      doubtfulPlayers,
+      hugeBuf,
+    ]);
+    const hugeReply = await queryServer(hugeSession, { rules: true });
+    expect("error" in hugeReply).toBe(false);
+    if (!("error" in hugeReply)) {
+      expect(hugeReply.rules_complete).toBe(true);
     }
   });
 });

@@ -10,6 +10,7 @@ export {
   parsePlayers,
   parseRefusal,
   parseRuleNames,
+  parseRuleNamesWithStatus,
   parseRules,
   SplitBuffer,
   type A2sInfo,

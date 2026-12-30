@@ -1,6 +1,6 @@
 {
   "name": "cs-a2s",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "GoldSrc/Source A2S query client, UDP pool, SOCKS5 proxy transport, fake detection and batch scanner for Bun",
   "license": "MIT",
   "type": "module",
